@@ -40,6 +40,7 @@ const planosClinicos = [
   "VIP (2010)",
   "VIP (2011)",
   "VIP",
+  "DENTAL EXCLUSIVE",
 ];
 
 const planosOrtodonticos = [
