@@ -39,6 +39,7 @@ type Carteirinha = {
   numero: string;
   tipo: "clinico" | "ortodontia";
   descricao: string;
+  planoLimpo: string;
 };
 
 type Beneficiario = {
@@ -275,92 +276,118 @@ return {
   }
 
   async function carregarDatasDisponiveis(
-  dentista: Dentista,
-  clinica: Clinica,
-  carteirinhaParam?: Carteirinha
-) {
-  const carteirinhaUsada = carteirinhaParam || carteirinhaSelecionada;
-
-  if (!carteirinhaUsada) {
-    setErro("Carteirinha não selecionada.");
-    return;
-  }
-
-  setDatasDisponiveis([]);
-  setHorariosPorData({});
-
-  const response = await fetch(
-    `/api/datas-disponiveis?idClinica=${clinica.id}&idCorpoClinico=${dentista.id}&carteirinha=${carteirinhaUsada.numero}&tipo=${carteirinhaUsada.tipo}`
-  );
-
-  const data = await response.json();
-
-  setDatasDisponiveis(data.datasDisponiveis || []);
-  setHorariosPorData(data.horariosPorData || {});
-}
-
-  async function selecionarCarteirinha(
-    carteirinha: Carteirinha
+    dentista: Dentista,
+    clinica: Clinica,
+    carteirinhaParam?: Carteirinha
   ) {
-    setCarteirinhaSelecionada(carteirinha);
+    const carteirinhaUsada = carteirinhaParam || carteirinhaSelecionada;
 
-    const responseAgendamentos = await fetch(
-      `/api/agendamentos?carteirinha=${carteirinha.numero}`
-    );
-
-    const dadosAgendamentos =
-      await responseAgendamentos.json();
-
-    if (
-      dadosAgendamentos.possuiAgendamentoFuturo &&
-      dadosAgendamentos.agendamentos?.length > 0
-    ) {
-      setAgendamentoExistente(
-        dadosAgendamentos.agendamentos[0]
-      );
-
-      setEtapa("agendamento-existente");
-
-      return;
+    if (!carteirinhaUsada) {
+      throw new Error("Carteirinha não selecionada.");
     }
 
-    if (carteirinha.tipo === "ortodontia") {
-      const response = await fetch(
-        `/api/ultimo-ortodontista?carteirinha=${carteirinha.numero}`
+    setDatasDisponiveis([]);
+    setHorariosPorData({});
+
+    const parametros = new URLSearchParams({
+      idClinica: String(clinica.id),
+      idCorpoClinico: String(dentista.id),
+      carteirinha: carteirinhaUsada.numero,
+      tipo: carteirinhaUsada.tipo,
+      plano: carteirinhaUsada.planoLimpo,
+    });
+
+    const response = await fetch(
+      `/api/datas-disponiveis?${parametros.toString()}`
+    );
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Não foi possível consultar as datas disponíveis.");
+    }
+
+    setDatasDisponiveis(data.datasDisponiveis || []);
+    setHorariosPorData(data.horariosPorData || {});
+  }
+
+  async function selecionarCarteirinha(carteirinha: Carteirinha) {
+    setErro("");
+    setLoading(true);
+    setCarteirinhaSelecionada(carteirinha);
+    setAgendamentoExistente(null);
+
+    try {
+      const parametros = new URLSearchParams({
+        carteirinha: carteirinha.numero,
+        tipo: carteirinha.tipo,
+        plano: carteirinha.planoLimpo,
+      });
+
+      const responseAgendamentos = await fetch(
+        `/api/agendamentos?${parametros.toString()}`
       );
+      const dadosAgendamentos = await responseAgendamentos.json();
 
-      const data = await response.json();
+      if (!responseAgendamentos.ok || !dadosAgendamentos.success) {
+        throw new Error(
+          dadosAgendamentos.message || "Não foi possível consultar os agendamentos."
+        );
+      }
 
-      if (!data.possuiOrtodontistaAnterior) {
-        setEtapa("inicio-ortodontico");
+      if (
+        dadosAgendamentos.possuiAgendamentoFuturo &&
+        dadosAgendamentos.agendamentos?.length > 0
+      ) {
+        setAgendamentoExistente(dadosAgendamentos.agendamentos[0]);
+        setEtapa("agendamento-existente");
         return;
       }
 
-      const clinica = data.clinica;
+      if (carteirinha.tipo === "ortodontia") {
+        const consulta = new URLSearchParams({
+          carteirinha: carteirinha.numero,
+        });
+        const response = await fetch(
+          `/api/ultimo-ortodontista?${consulta.toString()}`
+        );
+        const data = await response.json();
 
-      const dentista = {
-        id: data.ortodontista.id,
-        nome: data.ortodontista.nome,
-        especialidade: "Ortodontia",
-      };
+        if (!response.ok || !data.success) {
+          throw new Error(
+            data.message || "Não foi possível consultar o histórico ortodôntico."
+          );
+        }
 
-      setClinicaSelecionada(clinica);
-      setDentistaSelecionado(dentista);
+        if (!data.possuiOrtodontistaAnterior) {
+          setEtapa("inicio-ortodontico");
+          return;
+        }
 
-      await carregarDatasDisponiveis(
-  dentista,
-  clinica,
-  carteirinha
-);
+        const clinica: Clinica = data.clinica;
+        const dentista: Dentista = {
+          id: data.ortodontista.id,
+          nome: data.ortodontista.nome,
+          especialidade: "Ortodontia",
+        };
 
-      setEtapa("datas");
+        await carregarDatasDisponiveis(dentista, clinica, carteirinha);
+        setClinicaSelecionada(clinica);
+        setDentistaSelecionado(dentista);
+        setEtapa("datas");
+        return;
+      }
 
-      return;
+      await carregarClinicas();
+      setEtapa("unidade");
+    } catch (error: unknown) {
+      setErro(
+        error instanceof Error
+          ? error.message
+          : "Não foi possível consultar o agendamento."
+      );
+    } finally {
+      setLoading(false);
     }
-
-    await carregarClinicas();
-
-    setEtapa("unidade");
   }
 
   async function selecionarUnidade(
@@ -394,19 +421,24 @@ return {
     setEtapa("dentista");
   }
 
-  async function selecionarDentista(
-    dentista: Dentista
-  ) {
+  async function selecionarDentista(dentista: Dentista) {
     if (!clinicaSelecionada) return;
 
-    setDentistaSelecionado(dentista);
-
-    await carregarDatasDisponiveis(
-      dentista,
-      clinicaSelecionada
-    );
-
-    setEtapa("datas");
+    setErro("");
+    setLoading(true);
+    try {
+      await carregarDatasDisponiveis(dentista, clinicaSelecionada);
+      setDentistaSelecionado(dentista);
+      setEtapa("datas");
+    } catch (error: unknown) {
+      setErro(
+        error instanceof Error
+          ? error.message
+          : "Não foi possível consultar as datas disponíveis."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   function selecionarData(data: string) {

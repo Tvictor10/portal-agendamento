@@ -1,3 +1,4 @@
+
 async function obterToken() {
   const response = await fetch(`${process.env.API_BASE_URL}/login`, {
     method: "POST",
@@ -40,7 +41,6 @@ const planosClinicos = [
   "VIP (2010)",
   "VIP (2011)",
   "VIP",
-  "DENTAL EXCLUSIVE",
 ];
 
 const planosOrtodonticos = [
@@ -55,6 +55,13 @@ const planosOrtodonticos = [
   "ORTODÔNTICO FLEX 03",
   "ORTODÔNTICO PLUS",
   "ORTODÔNTICO PLUS (E)",
+];
+
+// Planos que permitem agendamento clínico e ortodôntico
+// utilizando a mesma carteirinha.
+const planosMistos = [
+  "DENTAL EXCLUSIVE",
+  "DENTAL EXCLUSIVE ESTÉTICO",
 ];
 
 function limparNomePlano(plano: string) {
@@ -109,29 +116,33 @@ export async function GET(request: Request) {
 
         const planoValido =
           planosClinicos.includes(planoLimpo) ||
-          planosOrtodonticos.includes(planoLimpo);
+          planosOrtodonticos.includes(planoLimpo) ||
+          planosMistos.includes(planoLimpo);
 
         const beneficiarioAtivo =
           String(item.statusBeneficiario).toUpperCase() === "ATIVO";
 
         return planoValido && beneficiarioAtivo;
       })
-      .map((item: any) => {
+      .flatMap((item: any) => {
         const planoLimpo = limparNomePlano(item.plano);
-        const tipo = planosOrtodonticos.includes(planoLimpo)
-          ? "ortodontia"
-          : "clinico";
 
+        const tipos: ("clinico" | "ortodontia")[] =
+          planosMistos.includes(planoLimpo)
+            ? ["clinico", "ortodontia"]
+            : planosOrtodonticos.includes(planoLimpo)
+              ? ["ortodontia"]
+              : ["clinico"];
 
-        return {
+        return tipos.map((tipo) => ({
           idPessoa: item.idPessoa,
           idPessoaContrato: item.idPessoaContrato,
           beneficiario: item.beneficiario,
           cpf: item.cpf,
 
-         cpfRespFinanceiro: item.cpfRespFinanceiro,
-         idPessoaRespFinanceiro: item.idPessoaRespFinanceiro,
-         nomeRespFinanceiro: item.nomeRespFinanceiro,
+          cpfRespFinanceiro: item.cpfRespFinanceiro,
+          idPessoaRespFinanceiro: item.idPessoaRespFinanceiro,
+          nomeRespFinanceiro: item.nomeRespFinanceiro,
 
           codCarteirinha: item.codCarteirinha,
           numero: item.codCarteirinha,
@@ -142,10 +153,11 @@ export async function GET(request: Request) {
             tipo === "ortodontia"
               ? `Carteirinha Ortodôntica - ${planoLimpo}`
               : `Carteirinha Clínica - ${planoLimpo}`,
+
           statusBeneficiario: item.statusBeneficiario,
           celular: item.celular,
           email: item.email,
-        };
+        }));
       });
 
     return Response.json({

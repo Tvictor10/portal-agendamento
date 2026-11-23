@@ -3,6 +3,7 @@ type Carteirinha = {
   numero: string;
   tipo: "clinico" | "ortodontia";
   descricao: string;
+  planoLimpo: string;
 };
 
 type Beneficiario = {
