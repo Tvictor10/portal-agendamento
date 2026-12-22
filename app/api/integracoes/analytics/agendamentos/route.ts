@@ -1,4 +1,3 @@
-
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
@@ -11,6 +10,11 @@ export const dynamic = "force-dynamic";
 const LIMITE_LOTE = 500;
 
 type CampoData = "criado_em" | "cancelado_em";
+
+type Intervalo = {
+  inicio: string;
+  fim: string;
+};
 
 type Auditoria = {
   id_agendamento_datasys: string;
@@ -71,6 +75,14 @@ function dataValida(valor: string) {
   );
 }
 
+function intervaloValido(inicio: string, fim: string) {
+  return (
+    dataValida(inicio) &&
+    dataValida(fim) &&
+    inicio <= fim
+  );
+}
+
 function inicioBrasiliaUTC(data: string) {
   const referencia = new Date(`${data}T12:00:00Z`);
 
@@ -110,8 +122,8 @@ function adicionarDia(data: string) {
 
 async function consultarAuditoria(
   campo: CampoData,
-  inicio: string,
-  fim: string
+  competencia: Intervalo | null,
+  lancamento: Intervalo | null
 ): Promise<Auditoria[]> {
   const registros: Auditoria[] = [];
   let offset = 0;
@@ -122,13 +134,47 @@ async function consultarAuditoria(
       .select(
         "id_agendamento_datasys, usuario_id, origem, id_clinica, id_corpo_clinico, data_evento, hora_inicio, status, criado_em, confirmado_em, cancelado_em"
       )
-      .gte(campo, inicio)
-      .lt(campo, fim)
       .order(campo, { ascending: false })
       .order("id_agendamento_datasys", {
         ascending: false,
       })
       .range(offset, offset + LIMITE_LOTE - 1);
+
+    // Competência: data marcada para a consulta.
+if (competencia) {
+  const datas: string[] = [];
+
+  let dia = competencia.inicio;
+
+  while (dia <= competencia.fim) {
+    const [ano, mes, diaMes] = dia.split("-");
+
+    datas.push(`${diaMes}/${mes}/${ano}`);
+
+    dia = adicionarDia(dia);
+  }
+
+  consulta = consulta.in("data_evento", datas);
+}
+
+    // Período de lançamento ou cancelamento.
+    if (lancamento) {
+      const campoFiltro = competencia
+        ? "criado_em"
+        : campo;
+
+      consulta = consulta
+        .gte(
+          campoFiltro,
+          inicioBrasiliaUTC(lancamento.inicio)
+        )
+        .lt(
+          campoFiltro,
+          inicioBrasiliaUTC(
+            adicionarDia(lancamento.fim)
+          )
+        );
+    }
 
     if (campo === "cancelado_em") {
       consulta = consulta
@@ -166,13 +212,37 @@ export async function GET(request: NextRequest) {
 
     const parametros = request.nextUrl.searchParams;
 
+    // Parâmetros antigos, mantidos por compatibilidade.
     const inicio = parametros.get("inicio") ?? "";
     const fim = parametros.get("fim") ?? "";
 
+    // Novos parâmetros de competência.
+    const consultaInicio =
+      parametros.get("consulta_inicio") ?? "";
+
+    const consultaFim =
+      parametros.get("consulta_fim") ?? "";
+
+    // Filtro especial de lançamento.
+    const lancamentoInicio =
+      parametros.get("lancamento_inicio") ?? "";
+
+    const lancamentoFim =
+      parametros.get("lancamento_fim") ?? "";
+
+    const temPeriodoAntigo = Boolean(inicio || fim);
+
+    const temCompetencia = Boolean(
+      consultaInicio || consultaFim
+    );
+
+    const temLancamento = Boolean(
+      lancamentoInicio || lancamentoFim
+    );
+
     if (
-      !dataValida(inicio) ||
-      !dataValida(fim) ||
-      inicio > fim
+      temPeriodoAntigo &&
+      !intervaloValido(inicio, fim)
     ) {
       return responder(
         {
@@ -183,22 +253,95 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const dataInicio = inicioBrasiliaUTC(inicio);
-    const dataFim = inicioBrasiliaUTC(adicionarDia(fim));
+    if (
+      temCompetencia &&
+      !intervaloValido(consultaInicio, consultaFim)
+    ) {
+      return responder(
+        {
+          success: false,
+          mensagem: "Competência inválida.",
+        },
+        400
+      );
+    }
 
-    // Agendamentos pela data de realização.
+    if (
+      temLancamento &&
+      !intervaloValido(lancamentoInicio, lancamentoFim)
+    ) {
+      return responder(
+        {
+          success: false,
+          mensagem: "Período de lançamento inválido.",
+        },
+        400
+      );
+    }
+
+    if (
+      temPeriodoAntigo &&
+      (temCompetencia || temLancamento)
+    ) {
+      return responder(
+        {
+          success: false,
+          mensagem:
+            "Utilize os parâmetros antigos ou os novos filtros, sem misturá-los.",
+        },
+        400
+      );
+    }
+
+    if (
+      !temPeriodoAntigo &&
+      !temCompetencia &&
+      !temLancamento
+    ) {
+      return responder(
+        {
+          success: false,
+          mensagem: "Informe um período de consulta.",
+        },
+        400
+      );
+    }
+
+    const competencia: Intervalo | null =
+      temCompetencia
+        ? {
+            inicio: consultaInicio,
+            fim: consultaFim,
+          }
+        : null;
+
+    const lancamento: Intervalo | null =
+      temLancamento
+        ? {
+            inicio: lancamentoInicio,
+            fim: lancamentoFim,
+          }
+        : temPeriodoAntigo
+          ? { inicio, fim }
+          : null;
+
     const realizados = await consultarAuditoria(
       "criado_em",
-      dataInicio,
-      dataFim
+      competencia,
+      lancamento
     );
 
-    // Cancelamentos pela data efetiva do cancelamento.
-    const cancelamentos = await consultarAuditoria(
-      "cancelado_em",
-      dataInicio,
-      dataFim
-    );
+    const cancelamentos = competencia
+      ? realizados.filter(
+          (r) =>
+            r.status === "cancelado" &&
+            r.cancelado_em !== null
+        )
+      : await consultarAuditoria(
+          "cancelado_em",
+          null,
+          lancamento
+        );
 
     const todos = [...realizados, ...cancelamentos];
 
@@ -215,7 +358,6 @@ export async function GET(request: NextRequest) {
     const complementos =
       new Map<number, DadosComplementares>();
 
-    // Consulta somente os dados necessários ao Analytics.
     for (let i = 0; i < ids.length; i += LIMITE_LOTE) {
       const loteIds = ids.slice(i, i + LIMITE_LOTE);
       let offset = 0;
@@ -336,25 +478,104 @@ export async function GET(request: NextRequest) {
       (r) => r.origem === "agente" || r.origem === "admin"
     ).length;
 
+    const confirmados = realizados.filter(
+      (r) => r.status === "confirmado"
+    ).length;
+
+    const canceladosNaBase = realizados.filter(
+      (r) => r.status === "cancelado"
+    ).length;
+
+    const funcionariosProdutivos = new Set(
+      realizados
+        .filter(
+          (r) =>
+            r.origem === "agente" ||
+            r.origem === "admin"
+        )
+        .map((r) => r.usuario_id)
+        .filter(Boolean)
+    ).size;
+
     return responder({
       success: true,
-      versao: 1,
+      versao: temPeriodoAntigo ? 1 : 2,
 
       periodo: {
-        inicio,
-        fim,
+        inicio:
+          competencia?.inicio ??
+          lancamento?.inicio ??
+          null,
+
+        fim:
+          competencia?.fim ??
+          lancamento?.fim ??
+          null,
+
         fuso: "America/Sao_Paulo",
+
+        ...(temPeriodoAntigo
+          ? {}
+          : {
+              modo: competencia
+                ? lancamento
+                  ? "competencia_e_lancamento"
+                  : "competencia"
+                : "lancamento",
+
+              competencia,
+              lancamento,
+
+              criterio_cancelamentos: competencia
+                ? "cancelamentos_dos_agendamentos_filtrados"
+                : "data_efetiva_cancelamento",
+            }),
       },
 
       indicadores: {
         total_agendamentos: realizados.length,
         atendimento_humano: atendimentoHumano,
         autoagendamentos,
+
         origem_nao_identificada:
           realizados.length -
           atendimentoHumano -
           autoagendamentos,
+
         cancelamentos: cancelamentos.length,
+
+        confirmados,
+        cancelados_na_base: canceladosNaBase,
+
+        outras_situacoes:
+          realizados.length -
+          confirmados -
+          canceladosNaBase,
+
+        funcionarios_produtivos:
+          funcionariosProdutivos,
+
+        percentual_autoagendamento:
+          realizados.length > 0
+            ? Number(
+                (
+                  (autoagendamentos /
+                    realizados.length) *
+                  100
+                ).toFixed(2)
+              )
+            : 0,
+
+        taxa_cancelamento:
+          realizados.length > 0
+            ? Number(
+                (
+                  (canceladosNaBase /
+                    realizados.length) *
+                  100
+                ).toFixed(2)
+              )
+            : 0,
       },
 
       agendamentos: realizados.map(formatar),
